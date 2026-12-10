@@ -43,7 +43,7 @@ pub const SD_LABEL: &str = "S⇔D";
 pub const ROWS: [[KeyDef; 5]; 8] = [
     [
         k("MODE", Key::ToggleAngle, Kind::Toggle),
-        k("d/dx", Key::Insert("deriv("), Kind::Fn),
+        k("d/dx", Key::Insert("d/dx("), Kind::Fn),
         k("GRAPH", Key::ToggleGraph, Kind::Toggle),
         k("HIST", Key::ToggleHistory, Kind::Toggle),
         k(SD_LABEL, Key::ToggleDecimal, Kind::Toggle),
@@ -51,7 +51,7 @@ pub const ROWS: [[KeyDef; 5]; 8] = [
     [
         k("x²", Key::Insert("^2"), Kind::Fn),
         k("x^", Key::Insert("^"), Kind::Fn),
-        k("√", Key::Insert("sqrt("), Kind::Fn),
+        k("√", Key::Insert("√("), Kind::Fn),
         k("log", Key::Insert("log("), Kind::Fn),
         k("ln", Key::Insert("ln("), Kind::Fn),
     ],

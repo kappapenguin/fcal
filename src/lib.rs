@@ -1,7 +1,9 @@
 #![allow(clippy::should_implement_trait, clippy::collapsible_str_replace)]
 
 pub mod calc;
+pub mod edit;
 pub mod keys;
+pub mod mathfmt;
 
 #[cfg(target_os = "android")]
 pub mod ui;
