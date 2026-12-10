@@ -219,6 +219,7 @@ impl FcalApp {
                     Sense::click_and_drag(),
                 );
                 let rect = resp.rect;
+                let painter = painter.with_clip_rect(rect);
 
                 let inner_origin_x = rect.left();
                 let inner_origin_y = rect.top();
@@ -272,7 +273,7 @@ impl FcalApp {
                     if let Some(pos) = resp.interact_pointer_pos() {
                         let index = layout.caret_at(
                             pos.x - inner_origin_x - shift,
-                            pos.y - baseline,
+                            pos.y - (inner_origin_y + baseline),
                         );
                         self.editor.set_caret(index);
                     }
