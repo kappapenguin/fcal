@@ -65,7 +65,7 @@ pub fn show(
                     RichText::new(format!("y = {}", format::expr_to_string(e)))
                         .monospace()
                         .size(13.0)
-                        .color(theme::CURVE),
+                        .color(theme::TEXT),
                 );
             }
             (None, Some(err)) => {

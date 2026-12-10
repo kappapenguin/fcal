@@ -10,23 +10,23 @@ fn palette(kind: Kind) -> (Color32, Color32, Color32) {
         Kind::Fn => (
             theme::FN_KEY,
             theme::FN_KEY_EDGE,
-            Color32::from_rgb(216, 196, 156),
+            Color32::from_rgb(255, 255, 255),
         ),
         Kind::Op => (
             theme::OP_KEY,
             theme::OP_KEY_EDGE,
-            Color32::from_rgb(201, 227, 214),
+            Color32::from_rgb(255, 255, 255),
         ),
         Kind::Accent => (
             theme::AC_KEY,
             theme::AC_KEY_EDGE,
-            Color32::from_rgb(246, 214, 200),
+            Color32::from_rgb(255, 255, 255),
         ),
         Kind::Equals => (theme::EQ_KEY, theme::EQ_KEY_EDGE, theme::EQ_TEXT),
         Kind::Toggle => (
             theme::FN_KEY,
             theme::FN_KEY_EDGE,
-            Color32::from_rgb(216, 196, 156),
+            Color32::from_rgb(255, 255, 255),
         ),
     }
 }

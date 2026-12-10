@@ -5,8 +5,8 @@ pub const PANEL: Color32 = Color32::from_rgb(33, 26, 18);
 pub const DISPLAY_BG: Color32 = Color32::from_rgb(11, 9, 6);
 pub const MID: Color32 = Color32::from_rgb(51, 40, 27);
 pub const BORDER: Color32 = Color32::from_rgb(90, 71, 40);
-pub const TEXT: Color32 = Color32::from_rgb(242, 228, 196);
-pub const MUTED: Color32 = Color32::from_rgb(160, 138, 102);
+pub const TEXT: Color32 = Color32::from_rgb(255, 255, 255);
+pub const MUTED: Color32 = Color32::from_rgb(201, 185, 148);
 pub const ACCENT: Color32 = Color32::from_rgb(217, 164, 65);
 pub const BLUE: Color32 = Color32::from_rgb(181, 106, 60);
 pub const RED: Color32 = Color32::from_rgb(217, 122, 90);
@@ -20,9 +20,9 @@ pub const OP_KEY: Color32 = Color32::from_rgb(43, 64, 56);
 pub const OP_KEY_EDGE: Color32 = Color32::from_rgb(78, 114, 99);
 pub const AC_KEY: Color32 = Color32::from_rgb(107, 42, 32);
 pub const AC_KEY_EDGE: Color32 = Color32::from_rgb(154, 74, 54);
-pub const EQ_KEY: Color32 = Color32::from_rgb(201, 150, 63);
-pub const EQ_KEY_EDGE: Color32 = Color32::from_rgb(232, 192, 106);
-pub const EQ_TEXT: Color32 = Color32::from_rgb(26, 18, 8);
+pub const EQ_KEY: Color32 = Color32::from_rgb(138, 90, 34);
+pub const EQ_KEY_EDGE: Color32 = Color32::from_rgb(192, 138, 58);
+pub const EQ_TEXT: Color32 = Color32::from_rgb(255, 255, 255);
 pub const TOGGLE_ON: Color32 = Color32::from_rgb(74, 56, 32);
 
 pub fn install(ctx: &egui::Context) {

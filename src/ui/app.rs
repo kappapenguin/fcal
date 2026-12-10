@@ -214,7 +214,7 @@ impl FcalApp {
                     RichText::new(format!("f'(x) = {}", d.derivative))
                         .monospace()
                         .size(17.0)
-                        .color(Color32::from_rgb(216, 196, 156)),
+                        .color(Color32::from_rgb(242, 242, 242)),
                 );
                 if let Some(at) = &d.at {
                     value_lines(ui, &at.value, decimal_mode);

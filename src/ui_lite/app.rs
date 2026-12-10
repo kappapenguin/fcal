@@ -14,8 +14,8 @@ const PANEL: Rgb = 0x211A12;
 const DISPLAY_BG: Rgb = 0x0B0906;
 const MID: Rgb = 0x33281B;
 const BORDER: Rgb = 0x5A4728;
-const TEXT: Rgb = 0xF2E4C4;
-const MUTED: Rgb = 0xA08A66;
+const TEXT: Rgb = 0xFFFFFF;
+const MUTED: Rgb = 0xC9B994;
 const ACCENT: Rgb = 0xD9A441;
 const RED: Rgb = 0xD97A5A;
 const CURVE: Rgb = 0xE8A94F;
@@ -27,9 +27,9 @@ const OP_KEY: Rgb = 0x2B4038;
 const OP_KEY_EDGE: Rgb = 0x4E7263;
 const AC_KEY: Rgb = 0x6B2A20;
 const AC_KEY_EDGE: Rgb = 0x9A4A36;
-const EQ_KEY: Rgb = 0xC9963F;
-const EQ_KEY_EDGE: Rgb = 0xE8C06A;
-const EQ_TEXT: Rgb = 0x1A1208;
+const EQ_KEY: Rgb = 0x8A5A22;
+const EQ_KEY_EDGE: Rgb = 0xC08A3A;
+const EQ_TEXT: Rgb = 0xFFFFFF;
 
 const DISPLAY_H: f32 = 176.0;
 const GAP: f32 = 5.0;
@@ -537,7 +537,7 @@ impl LiteApp {
             badge.cx(),
             badge.y + (badge.h - 10.0 * 1.3) / 2.0,
             10.0,
-            ACCENT,
+            TEXT,
             self.angle.label(),
         );
         c.text(
@@ -551,14 +551,14 @@ impl LiteApp {
                 "S⇔D: fraction"
             },
         );
-        c.text_right(w - 12.0, 12.0, 10.0, ACCENT, "fcal");
+        c.text_right(w - 12.0, 12.0, 10.0, TEXT, "fcal");
 
         let expr_size = 23.0;
         let avail = w - 24.0;
         let expr_w = c.measure(expr_size, &self.input);
         c.begin_clip(Rect::new(0.0, 28.0, w, 36.0));
         if self.input.is_empty() {
-            c.text(12.0, 32.0, expr_size, 0x5A4A32, "0");
+            c.text(12.0, 32.0, expr_size, 0x8A7A5E, "0");
         } else if expr_w <= avail {
             c.text(12.0, 32.0, expr_size, TEXT, &self.input);
         } else {
@@ -596,7 +596,7 @@ impl LiteApp {
                     right,
                     72.0,
                     17.0,
-                    0xD8C49C,
+                    0xF2F2F2,
                     &format!("f'(x) = {}", d.derivative),
                 );
                 if let Some(at) = &d.at {
@@ -615,7 +615,7 @@ impl LiteApp {
                             right,
                             96.0,
                             30.0,
-                            ACCENT,
+                            TEXT,
                             &format!("{prefix}{}", at.value.decimal),
                         );
                         if let Some((num, den)) = &at.value.fraction {
@@ -713,7 +713,7 @@ impl LiteApp {
                     panel.x + 72.0,
                     panel.y + 7.0,
                     12.0,
-                    CURVE,
+                    TEXT,
                     &format!("y = {}", crate::calc::format::expr_to_string(&expr)),
                 );
                 c.end_clip();
@@ -950,7 +950,7 @@ fn draw_value_block<C: Canvas>(
     } else {
         let prefix = if v.decimal_approx { "≈ " } else { "" };
         let size = if compact { 28.0 } else { 34.0 };
-        c.text_right(right, top, size, ACCENT, &format!("{prefix}{}", v.decimal));
+        c.text_right(right, top, size, TEXT, &format!("{prefix}{}", v.decimal));
         if decimal_mode {
             if let Some((num, den)) = &v.fraction {
                 c.text_right(
@@ -982,10 +982,10 @@ fn tick_label(v: f64, step: f64) -> String {
 fn key_palette(kind: Kind) -> (Rgb, Rgb, Rgb) {
     match kind {
         Kind::Num => (NUM_KEY, NUM_KEY_EDGE, TEXT),
-        Kind::Fn => (FN_KEY, FN_KEY_EDGE, 0xD8C49C),
-        Kind::Op => (OP_KEY, OP_KEY_EDGE, 0xC9E3D6),
-        Kind::Accent => (AC_KEY, AC_KEY_EDGE, 0xF6D6C8),
+        Kind::Fn => (FN_KEY, FN_KEY_EDGE, 0xFFFFFF),
+        Kind::Op => (OP_KEY, OP_KEY_EDGE, 0xFFFFFF),
+        Kind::Accent => (AC_KEY, AC_KEY_EDGE, 0xFFFFFF),
         Kind::Equals => (EQ_KEY, EQ_KEY_EDGE, EQ_TEXT),
-        Kind::Toggle => (FN_KEY, FN_KEY_EDGE, 0xD8C49C),
+        Kind::Toggle => (FN_KEY, FN_KEY_EDGE, 0xFFFFFF),
     }
 }
