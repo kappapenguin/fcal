@@ -62,3 +62,12 @@ cargo clippy --all-targets
 ## ライセンス
 
 MIT
+
+## 組版入力・タップ編集
+
+入力式は `mathfmt` で組版され、分数は縦積み、累乗は上付き、`√` は上線付きで描画されます。
+式ブロックはタップ/ドラッグで任意のキャレット位置へ移動できます（キャレットは常に可視）。
+
+- キーボード: `Text` / `Backspace` / `Delete` / `←` / `→` / `Home` / `End` / `Enter`（計算）/ `Escape`（AC）
+- キーパッド: `Insert` / `Backspace` / `Ans` はキャレット挿入
+- Android: キー最小高さ 42pt 以上、status bar 用 safe-area 上余白、display 高さは小画面で自動縮小

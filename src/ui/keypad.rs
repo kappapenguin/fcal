@@ -37,7 +37,7 @@ pub fn show(ui: &mut egui::Ui, angle: AngleMode, decimal_mode: bool) -> Option<K
     let rows = ROWS.len() as f32;
     let avail = ui.available_size();
     let avail_h = (avail.y - 28.0).max(120.0);
-    let key_h = ((avail_h - gap * (rows - 1.0) - 6.0) / rows).clamp(31.0, 96.0);
+    let key_h = ((avail_h - gap * (rows - 1.0) - 6.0) / rows).clamp(42.0, 96.0);
     let width = avail.x.min(560.0);
     let key_w = ((width - gap * 4.0 - 6.0) / 5.0).max(38.0);
     let num_font = (key_h * 0.30).clamp(19.0, 30.0);

@@ -1,22 +1,41 @@
 use std::path::PathBuf;
 use std::time::Instant;
 
-use eframe::egui::{self, Align, Color32, Layout, Margin, RichText};
+use eframe::egui::{self, Align, Color32, Layout, Margin, RichText, Sense};
 
 use crate::calc::calculate::{self, Calc, Panel, ValueView};
 use crate::calc::expr::AngleMode;
 use crate::calc::history::{self, Entry, History};
 use crate::calc::num::Num;
+use crate::edit::Editor;
 use crate::keys::Key;
+use crate::mathfmt;
 use crate::ui::display::fraction;
 use crate::ui::graph_view::{self, GraphState};
 use crate::ui::keypad;
 use crate::ui::theme;
 
-const EXPR_ID: &str = "fcal-expression";
+/// Adapter exposing egui fonts to the mathfmt layout engine.
+struct EguiMetrics<'a> {
+    ctx: &'a egui::Context,
+}
+
+impl mathfmt::Metrics for EguiMetrics<'_> {
+    fn width(&mut self, size: f32, text: &str) -> f32 {
+        self.ctx.fonts(|f| {
+            f.layout_no_wrap(
+                text.to_owned(),
+                egui::FontId::proportional(size),
+                Color32::WHITE,
+            )
+            .size()
+            .x
+        })
+    }
+}
 
 pub struct FcalApp {
-    input: String,
+    editor: Editor,
     angle: AngleMode,
     decimal_mode: bool,
     ans: Option<Num>,
@@ -29,7 +48,6 @@ pub struct FcalApp {
     graph: GraphState,
     started: Instant,
     startup_logged: bool,
-    want_focus: bool,
 }
 
 impl FcalApp {
@@ -38,7 +56,7 @@ impl FcalApp {
         let history_path = history::history_path();
         let history = History::load_from(&history_path);
         Self {
-            input: String::new(),
+            editor: Editor::new(),
             angle: AngleMode::Deg,
             decimal_mode: false,
             ans: None,
@@ -51,7 +69,6 @@ impl FcalApp {
             graph: GraphState::default(),
             started,
             startup_logged: false,
-            want_focus: false,
         }
     }
 
@@ -64,7 +81,7 @@ impl FcalApp {
     }
 
     fn evaluate(&mut self) {
-        let input = self.input.trim().to_string();
+        let input = self.editor.trim().to_string();
         if input.is_empty() {
             return;
         }
@@ -93,14 +110,15 @@ impl FcalApp {
     fn handle_key(&mut self, key: Key) {
         match key {
             Key::Insert(text) => {
-                self.input.push_str(text);
+                self.editor.insert(text);
                 self.error = None;
             }
             Key::Back => {
-                self.input.pop();
+                self.editor.backspace();
+                self.error = None;
             }
             Key::Clear => {
-                self.input.clear();
+                self.editor.clear();
                 self.error = None;
                 self.calc = None;
             }
@@ -121,7 +139,8 @@ impl FcalApp {
             Key::ToggleHistory => self.show_history = !self.show_history,
             Key::Ans => {
                 if self.ans.is_some() {
-                    self.input.push_str("Ans");
+                    self.editor.insert("Ans");
+                    self.error = None;
                 }
             }
         }
@@ -152,9 +171,9 @@ impl FcalApp {
                     }
                     ui.label(
                         RichText::new(if self.decimal_mode {
-                            "S-D: decimal"
+                            "S\u{2194}D: decimal"
                         } else {
-                            "S-D: fraction"
+                            "S\u{2194}D: fraction"
                         })
                         .size(10.0)
                         .color(theme::MUTED),
@@ -164,25 +183,109 @@ impl FcalApp {
                     });
                 });
                 ui.add_space(2.0);
-                let resp = ui.add(
-                    egui::TextEdit::singleline(&mut self.input)
-                        .id(egui::Id::new(EXPR_ID))
-                        .font(egui::FontId::monospace(23.0))
-                        .text_color(theme::TEXT)
-                        .desired_width(f32::INFINITY)
-                        .hint_text(RichText::new("0").color(theme::MUTED))
-                        .frame(false),
+
+                // Expression block: typeset layout with touch caret.
+                let expr_w = ui.available_width();
+                let expr_h = 72.0_f32.min((ui.available_height() * 0.42).max(44.0));
+                let mut size = 24.0_f32;
+                let mut layout = mathfmt::layout(
+                    self.editor.text(),
+                    size,
+                    &mut EguiMetrics { ctx },
                 );
-                if resp.changed() {
-                    self.error = None;
+                while layout.height > expr_h && size > 16.0 {
+                    size -= 1.0;
+                    layout = mathfmt::layout(
+                        self.editor.text(),
+                        size,
+                        &mut EguiMetrics { ctx },
+                    );
                 }
+                let baseline = expr_h * 0.58;
+                let caret_index = self.editor.caret();
+                let caret = layout.caret(caret_index);
+                let min_shift = expr_w - layout.width - 4.0;
+                let mut shift = if layout.width <= expr_w {
+                    0.0
+                } else {
+                    (expr_w - 4.0 - caret.x).min(0.0).max(min_shift)
+                };
+                if shift.is_nan() {
+                    shift = 0.0;
+                }
+
+                let (resp, painter) = ui.allocate_painter(
+                    egui::Vec2::new(expr_w, expr_h),
+                    Sense::click_and_drag(),
+                );
+                let rect = resp.rect;
+
+                let inner_origin_x = rect.left();
+                let inner_origin_y = rect.top();
+                if self.editor.is_empty() {
+                    painter.text(
+                        egui::Pos2::new(rect.left() + 8.0, rect.top() + expr_h * 0.58 - 12.0),
+                        egui::Align2::LEFT_TOP,
+                        "0",
+                        egui::FontId::proportional(24.0),
+                        theme::MUTED,
+                    );
+                } else {
+                    for op in &layout.ops {
+                        match op {
+                            mathfmt::Op::Text {
+                                x,
+                                top,
+                                size: s,
+                                text,
+                            } => {
+                                painter.text(
+                                    egui::Pos2::new(inner_origin_x + shift + x, inner_origin_y + baseline + top),
+                                    egui::Align2::LEFT_TOP,
+                                    text,
+                                    egui::FontId::proportional(*s),
+                                    theme::TEXT,
+                                );
+                            }
+                            mathfmt::Op::Line { x0, x1, y, width } => {
+                                painter.line_segment(
+                                    [
+                                        egui::Pos2::new(inner_origin_x + shift + x0, inner_origin_y + baseline + y),
+                                        egui::Pos2::new(inner_origin_x + shift + x1, inner_origin_y + baseline + y),
+                                    ],
+                                    egui::Stroke::new(*width, theme::ACCENT),
+                                );
+                            }
+                        }
+                    }
+                    let cx = inner_origin_x + shift + caret.x;
+                    painter.line_segment(
+                        [
+                            egui::Pos2::new(cx, inner_origin_y + baseline + caret.top),
+                            egui::Pos2::new(cx, inner_origin_y + baseline + caret.bottom()),
+                        ],
+                        egui::Stroke::new(2.0_f32, theme::ACCENT),
+                    );
+                }
+
+                if resp.clicked() || resp.dragged() {
+                    if let Some(pos) = resp.interact_pointer_pos() {
+                        let index = layout.caret_at(
+                            pos.x - inner_origin_x - shift,
+                            pos.y - baseline,
+                        );
+                        self.editor.set_caret(index);
+                    }
+                }
+
                 ui.add_space(2.0);
                 self.result_ui(ui);
             });
     }
 
     fn result_ui(&mut self, ui: &mut egui::Ui) {
-        ui.set_min_height(72.0);
+        let min_h = (ui.available_height() * 0.30).clamp(48.0, 72.0);
+        ui.set_min_height(min_h);
         if let Some(err) = &self.error {
             ui.with_layout(Layout::top_down(Align::Max), |ui| {
                 ui.label(RichText::new(err).size(16.0).color(theme::RED));
@@ -193,7 +296,7 @@ impl FcalApp {
         let Some(calc) = &self.calc else {
             ui.with_layout(Layout::top_down(Align::Max), |ui| {
                 ui.label(
-                    RichText::new("fraction · derivative · graph")
+                    RichText::new("fraction \u{b7} derivative \u{b7} graph")
                         .size(12.0)
                         .color(theme::MUTED),
                 );
@@ -239,10 +342,10 @@ impl FcalApp {
                     .inner_margin(Margin::symmetric(10, 6)),
             )
             .show(ctx, |ui| {
-                if self.input.trim().is_empty() {
+                if self.editor.trim().is_empty() {
                     graph_view::show(ui, &mut self.graph, None, None, self.angle);
                 } else {
-                    match calculate::parse_expression(&self.input) {
+                    match calculate::parse_expression(self.editor.trim()) {
                         Ok(expr) => {
                             graph_view::show(ui, &mut self.graph, Some(&expr), None, self.angle);
                         }
@@ -272,12 +375,16 @@ impl FcalApp {
         if !self.show_history {
             return;
         }
+        let screen = ctx.screen_rect();
+        let win_w = 340.0_f32.min(screen.width() - 24.0);
+        let win_h = 460.0_f32.min(screen.height() - 40.0);
         let mut open = true;
         let mut chosen: Option<Entry> = None;
         egui::Window::new("History")
             .open(&mut open)
-            .default_width(340.0)
-            .max_height(460.0)
+            .default_width(win_w)
+            .default_height(win_h)
+            .max_height(win_h)
             .resizable(true)
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
@@ -292,7 +399,7 @@ impl FcalApp {
                     );
                 });
                 ui.separator();
-                egui::ScrollArea::vertical().show(ui, |ui| {
+                egui::ScrollArea::vertical().max_height(win_h - 40.0).show(ui, |ui| {
                     if self.history.entries.is_empty() {
                         ui.label(
                             RichText::new("no calculations yet")
@@ -312,27 +419,13 @@ impl FcalApp {
             });
         self.show_history = open;
         if let Some(entry) = chosen {
-            self.input = entry.expr;
+            self.editor.set_text(entry.expr);
             self.angle = if entry.angle == "RAD" {
                 AngleMode::Rad
             } else {
                 AngleMode::Deg
             };
             self.evaluate();
-        }
-    }
-
-    fn focus_input(&mut self, ctx: &egui::Context) {
-        let id = egui::Id::new(EXPR_ID);
-        ctx.memory_mut(|m| m.request_focus(id));
-        if let Some(mut state) = egui::widgets::text_edit::TextEditState::load(ctx, id) {
-            use egui::text::{CCursor, CCursorRange};
-            state
-                .cursor
-                .set_char_range(Some(CCursorRange::one(CCursor::new(
-                    self.input.chars().count(),
-                ))));
-            state.store(ctx, id);
         }
     }
 }
@@ -342,17 +435,60 @@ impl eframe::App for FcalApp {
         if !self.startup_logged {
             self.log_startup();
         }
-        let (enter, escape) = ctx.input(|i| {
-            (
-                i.key_pressed(egui::Key::Enter),
-                i.key_pressed(egui::Key::Escape),
-            )
+
+        let mut keys = Vec::new();
+        let mut texts = Vec::new();
+        ctx.input(|i| {
+            for event in &i.events {
+                match event {
+                    egui::Event::Text(t) => texts.push(t.to_owned()),
+                    egui::Event::Key {
+                        key,
+                        pressed: true,
+                        modifiers,
+                        ..
+                    } => {
+                        if *modifiers != egui::Modifiers::NONE {
+                            continue;
+                        }
+                        keys.push(*key);
+                    }
+                    _ => {}
+                }
+            }
         });
-        if enter && !self.input.trim().is_empty() {
-            self.evaluate();
+        for t in texts {
+            self.editor.insert(&t);
+            self.error = None;
         }
-        if escape {
-            self.handle_key(Key::Clear);
+        for key in keys {
+            match key {
+                egui::Key::Backspace => {
+                    self.editor.backspace();
+                    self.error = None;
+                }
+                egui::Key::Delete => {
+                    self.editor.delete();
+                    self.error = None;
+                }
+                egui::Key::ArrowLeft => {
+                    self.editor.move_left();
+                }
+                egui::Key::ArrowRight => {
+                    self.editor.move_right();
+                }
+                egui::Key::Home => {
+                    self.editor.home();
+                }
+                egui::Key::End => {
+                    self.editor.end();
+                }
+                egui::Key::Enter => self.evaluate(),
+                egui::Key::Escape => {
+                    self.handle_key(Key::Clear);
+                }
+                _ => {}
+            }
         }
 
         self.display_panel(ctx);
@@ -361,11 +497,6 @@ impl eframe::App for FcalApp {
         }
         self.keypad_panel(ctx);
         self.history_window(ctx);
-
-        if self.want_focus {
-            self.want_focus = false;
-            self.focus_input(ctx);
-        }
     }
 }
 
@@ -377,7 +508,7 @@ fn value_lines(ui: &mut egui::Ui, v: &ValueView, decimal_mode: bool) {
             ui.horizontal(|ui| {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     fraction(ui, n, d, 26.0, theme::TEXT);
-                    ui.label(RichText::new("≈").size(20.0).color(theme::MUTED));
+                    ui.label(RichText::new("\u{2248}").size(20.0).color(theme::MUTED));
                 });
             });
         } else {
@@ -390,14 +521,14 @@ fn value_lines(ui: &mut egui::Ui, v: &ValueView, decimal_mode: bool) {
         ui.label(
             RichText::new(format!(
                 "{} {}",
-                if v.decimal_approx { "≈" } else { "=" },
+                if v.decimal_approx { "\u{2248}" } else { "=" },
                 v.decimal
             ))
             .size(12.0)
             .color(theme::MUTED),
         );
     } else {
-        let prefix = if v.decimal_approx { "≈ " } else { "" };
+        let prefix = if v.decimal_approx { "\u{2248}" } else { "" };
         ui.label(
             RichText::new(format!("{prefix}{}", v.decimal))
                 .monospace()
