@@ -7,7 +7,7 @@ use crate::calc::graph;
 use crate::calc::history::{self, Entry, History};
 use crate::calc::num::Num;
 use crate::edit::Editor;
-use crate::keys::{Key, KeyDef, Kind, ROWS};
+use crate::keys::{Key, KeyDef, Kind, Label, NUMERIC_ROW, ROWS};
 use crate::mathfmt;
 use crate::ui_lite::canvas::{darken, lighten, Canvas, Rect, Rgb};
 
@@ -39,6 +39,7 @@ const EXPR_H: f32 = 76.0;
 const RESULT_TOP: f32 = 112.0;
 const GAP: f32 = 5.0;
 const PAD: f32 = 8.0;
+const DIVIDER_GAP: f32 = 10.0;
 const ROW_H: f32 = 26.0;
 const HIST_W: f32 = 360.0;
 const HIST_H: f32 = 460.0;
@@ -78,6 +79,14 @@ struct DisplayView {
     x: f32,
     baseline: f32,
     shift: f32,
+}
+
+/// Hit-testable keypad geometry for the current window size.
+struct KeyGrid {
+    keys: Vec<(Rect, KeyDef)>,
+    x0: f32,
+    w: f32,
+    divider_y: Option<f32>,
 }
 
 /// Adapter exposing Canvas measure to the mathfmt layout engine.
@@ -225,28 +234,43 @@ impl LiteApp {
         Some(Rect::new((self.w - w) / 2.0, (self.h - h) / 2.0, w, h))
     }
 
-    fn key_rects(&self) -> Vec<(Rect, KeyDef)> {
+    fn key_grid(&self) -> KeyGrid {
         let kp = self.keypad_rect();
+        let grid_w = (kp.w - PAD * 2.0).clamp(160.0, 560.0);
         let rows = ROWS.len() as f32;
-        let key_h = ((kp.h - PAD * 2.0 - GAP * (rows - 1.0)) / rows).max(24.0);
-        let content_w = kp.w.min(560.0);
-        let key_w = ((content_w - PAD * 2.0 - GAP * 4.0) / 5.0).max(30.0);
-        let total_w = key_w * 5.0 + GAP * 4.0;
-        let x0 = kp.x + (kp.w - total_w) / 2.0;
-        let y0 = kp.y + PAD;
-        let mut out = Vec::with_capacity(40);
+        let avail_h = (kp.h - PAD * 2.0 - GAP * (rows - 1.0) - DIVIDER_GAP).max(120.0);
+        let total_weight: f32 = ROWS.iter().map(|row| row.weight).sum();
+        let unit = avail_h / total_weight;
+        let x0 = kp.x + (kp.w - grid_w) / 2.0;
+        let mut y = kp.y + PAD;
+        let mut keys = Vec::with_capacity(44);
+        let mut divider_y = None;
         for (r, row) in ROWS.iter().enumerate() {
-            for (col, def) in row.iter().enumerate() {
-                let rect = Rect::new(
-                    x0 + col as f32 * (key_w + GAP),
-                    y0 + r as f32 * (key_h + GAP),
-                    key_w,
-                    key_h,
-                );
-                out.push((rect, *def));
+            if r == NUMERIC_ROW {
+                divider_y = Some(y + DIVIDER_GAP * 0.5);
+                y += DIVIDER_GAP;
             }
+            let cols = row.keys.len() as f32;
+            let key_w = ((grid_w - GAP * (cols - 1.0)) / cols).max(24.0);
+            let key_h = unit * row.weight;
+            for (col, def) in row.keys.iter().enumerate() {
+                keys.push((
+                    Rect::new(x0 + col as f32 * (key_w + GAP), y, key_w, key_h),
+                    *def,
+                ));
+            }
+            y += key_h + GAP;
         }
-        out
+        KeyGrid {
+            keys,
+            x0,
+            w: grid_w,
+            divider_y,
+        }
+    }
+
+    fn key_rects(&self) -> Vec<(Rect, KeyDef)> {
+        self.key_grid().keys
     }
 
     fn graph_header_buttons(&self, panel: Rect) -> [(Rect, GraphBtn); 4] {
@@ -765,9 +789,18 @@ impl LiteApp {
 
     fn draw_keypad<C: Canvas>(&mut self, c: &mut C) {
         let mouse = self.mouse;
-        for (rect, def) in self.key_rects() {
+        let grid = self.key_grid();
+        if let Some(dy) = grid.divider_y {
+            c.line(
+                (grid.x0 + 2.0, dy),
+                (grid.x0 + grid.w - 2.0, dy),
+                BORDER,
+                1.0,
+            );
+        }
+        for (rect, def) in grid.keys {
             let label = if def.key == Key::ToggleAngle {
-                self.angle.label()
+                Label::Text(self.angle.label())
             } else {
                 def.label
             };
@@ -814,17 +847,25 @@ impl LiteApp {
                 );
             }
             let size = match def.kind {
-                Kind::Num => 19.0,
-                Kind::Equals => 26.0,
-                _ => 14.0,
+                Kind::Num => (r.h * 0.34).clamp(15.0, 30.0),
+                Kind::Equals => (r.h * 0.40).clamp(18.0, 34.0),
+                Kind::Toggle => (r.h * 0.27).clamp(9.0, 13.0),
+                _ => (r.h * 0.28).clamp(10.0, 18.0),
             };
-            c.text_center(
-                r.cx(),
-                r.y + (r.h - size * 1.3) / 2.0,
-                size,
-                text_color,
-                label,
-            );
+            match label {
+                Label::Text(text) => {
+                    c.text_center(
+                        r.cx(),
+                        r.y + (r.h - size * 1.3) / 2.0,
+                        size,
+                        text_color,
+                        text,
+                    );
+                }
+                Label::Fraction(num, den) => {
+                    draw_fraction_key(c, r, size, text_color, num, den);
+                }
+            }
         }
     }
 
@@ -1123,4 +1164,21 @@ fn key_palette(kind: Kind) -> (Rgb, Rgb, Rgb) {
         Kind::Equals => (EQ_KEY, EQ_KEY_EDGE, EQ_TEXT),
         Kind::Toggle => (FN_KEY, FN_KEY_EDGE, 0xFFFFFF),
     }
+}
+
+/// Draws a key cap label as a stacked fraction instead of flat `a/b` text.
+fn draw_fraction_key<C: Canvas>(c: &mut C, r: Rect, size: f32, color: Rgb, num: &str, den: &str) {
+    let size = size.min(r.h * 0.25);
+    let nw = c.measure(size, num);
+    let dw = c.measure(size, den);
+    let bar_w = (nw.max(dw) + 12.0).max(18.0);
+    let bar_y = r.cy();
+    c.text_center(r.cx(), bar_y - 3.0 - size * 1.28, size, color, num);
+    c.line(
+        (r.cx() - bar_w / 2.0, bar_y),
+        (r.cx() + bar_w / 2.0, bar_y),
+        color,
+        1.4,
+    );
+    c.text_center(r.cx(), bar_y + 3.0, size, color, den);
 }
