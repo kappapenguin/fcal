@@ -498,8 +498,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_KEYDOWN => {
             let ptr = app_ptr(hwnd);
-            if !ptr.is_null() && wp as u32 == 0x1B {
-                (*ptr).escape();
+            if !ptr.is_null() {
+                (*ptr).key_down(wp as u32);
                 InvalidateRect(hwnd, std::ptr::null(), 0);
             }
             0

@@ -6,7 +6,9 @@ use crate::calc::expr::AngleMode;
 use crate::calc::graph;
 use crate::calc::history::{self, Entry, History};
 use crate::calc::num::Num;
+use crate::edit::Editor;
 use crate::keys::{Key, KeyDef, Kind, ROWS};
+use crate::mathfmt;
 use crate::ui_lite::canvas::{darken, lighten, Canvas, Rect, Rgb};
 
 const BG: Rgb = 0x12100C;
@@ -31,7 +33,10 @@ const EQ_KEY: Rgb = 0x8A5A22;
 const EQ_KEY_EDGE: Rgb = 0xC08A3A;
 const EQ_TEXT: Rgb = 0xFFFFFF;
 
-const DISPLAY_H: f32 = 176.0;
+const DISPLAY_H: f32 = 216.0;
+const EXPR_Y: f32 = 30.0;
+const EXPR_H: f32 = 76.0;
+const RESULT_TOP: f32 = 112.0;
 const GAP: f32 = 5.0;
 const PAD: f32 = 8.0;
 const ROW_H: f32 = 26.0;
@@ -66,8 +71,29 @@ impl Default for GraphState {
     }
 }
 
+/// Latest typesetting layout cached between frames so pointer hits can map
+/// back into caret positions without re-measuring.
+struct DisplayView {
+    layout: mathfmt::DisplayLayout,
+    x: f32,
+    baseline: f32,
+    shift: f32,
+}
+
+/// Adapter exposing Canvas measure to the mathfmt layout engine.
+struct CanvasMetrics<'a, C: Canvas> {
+    c: &'a mut C,
+}
+
+impl<C: Canvas> mathfmt::Metrics for CanvasMetrics<'_, C> {
+    fn width(&mut self, size: f32, text: &str) -> f32 {
+        self.c.measure(size, text)
+    }
+}
+
 pub struct LiteApp {
-    input: String,
+    editor: Editor,
+    display_view: Option<DisplayView>,
     angle: AngleMode,
     decimal_mode: bool,
     ans: Option<Num>,
@@ -95,7 +121,8 @@ impl LiteApp {
     pub fn new(started: Instant) -> Self {
         let history_path = history::history_path();
         Self {
-            input: String::new(),
+            editor: Editor::new(),
+            display_view: None,
             angle: AngleMode::Deg,
             decimal_mode: false,
             ans: None,
@@ -249,10 +276,10 @@ impl LiteApp {
     }
 
     fn graph_expr(&self) -> Result<Option<crate::calc::expr::Expr>, String> {
-        if self.input.trim().is_empty() {
+        if self.editor.trim().is_empty() {
             return Ok(None);
         }
-        calculate::parse_expression(&self.input).map(Some)
+        calculate::parse_expression(self.editor.trim()).map(Some)
     }
 
     // ---------------------------------------------------------------- input
@@ -295,6 +322,16 @@ impl LiteApp {
                 return;
             }
             self.show_history = false;
+        }
+
+        if (EXPR_Y..=EXPR_Y + EXPR_H).contains(&y) {
+            if let Some(view) = &self.display_view {
+                let index = view
+                    .layout
+                    .caret_at(x - view.x - view.shift, y - view.baseline);
+                self.editor.set_caret(index);
+                return;
+            }
         }
 
         if let Some(panel) = self.graph_panel_rect() {
@@ -377,7 +414,7 @@ impl LiteApp {
             '\u{1b}' => self.clear(),
             '=' => self.evaluate(),
             c if !c.is_control() => {
-                self.input.push(c);
+                self.editor.insert(&c.to_string());
                 self.error = None;
             }
             _ => {}
@@ -385,7 +422,29 @@ impl LiteApp {
     }
 
     pub fn backspace(&mut self) {
-        self.input.pop();
+        self.editor.backspace();
+    }
+
+    pub fn key_down(&mut self, vk: u32) {
+        match vk {
+            0x25 => {
+                self.editor.move_left();
+            }
+            0x27 => {
+                self.editor.move_right();
+            }
+            0x24 => {
+                self.editor.home();
+            }
+            0x23 => {
+                self.editor.end();
+            }
+            0x2E => {
+                self.editor.delete();
+            }
+            0x1B => self.clear(),
+            _ => {}
+        }
     }
 
     pub fn enter(&mut self) {
@@ -414,7 +473,7 @@ impl LiteApp {
         if y >= list_top && y <= list_top + list_h {
             let idx = ((y - list_top + self.history_scroll) / ROW_H) as usize;
             if let Some(entry) = self.history.entries.get(idx).cloned() {
-                self.input = entry.expr;
+                self.editor.set_text(entry.expr);
                 self.angle = if entry.angle == "RAD" {
                     AngleMode::Rad
                 } else {
@@ -445,11 +504,11 @@ impl LiteApp {
     fn handle_key(&mut self, key: Key) {
         match key {
             Key::Insert(text) => {
-                self.input.push_str(text);
+                self.editor.insert(text);
                 self.error = None;
             }
             Key::Back => {
-                self.input.pop();
+                self.editor.backspace();
             }
             Key::Clear => self.clear(),
             Key::Eval => self.evaluate(),
@@ -473,21 +532,21 @@ impl LiteApp {
             }
             Key::Ans => {
                 if self.ans.is_some() {
-                    self.input.push_str("Ans");
+                    self.editor.insert("Ans");
                 }
             }
         }
     }
 
     fn clear(&mut self) {
-        self.input.clear();
+        self.editor.clear();
         self.calc = None;
         self.error = None;
     }
 
     fn evaluate(&mut self) {
         self.ensure_history();
-        let input = self.input.trim().to_string();
+        let input = self.editor.trim().to_string();
         if input.is_empty() {
             return;
         }
@@ -553,28 +612,82 @@ impl LiteApp {
         );
         c.text_right(w - 12.0, 12.0, 10.0, TEXT, "fcal");
 
-        let expr_size = 23.0;
-        let avail = w - 24.0;
-        let expr_w = c.measure(expr_size, &self.input);
-        c.begin_clip(Rect::new(0.0, 28.0, w, 36.0));
-        if self.input.is_empty() {
-            c.text(12.0, 32.0, expr_size, 0x8A7A5E, "0");
-        } else if expr_w <= avail {
-            c.text(12.0, 32.0, expr_size, TEXT, &self.input);
+        // Expression block: typesetting layout with caret.
+        let expr = Rect::new(12.0, EXPR_Y, w - 24.0, EXPR_H);
+        let baseline = expr.y + expr.h * 0.58;
+        let mut size = 26.0;
+        let layout = loop {
+            let mut metrics = CanvasMetrics { c };
+            let l = mathfmt::layout(self.editor.text(), size, &mut metrics);
+            if l.height <= expr.h || size <= 16.0 {
+                break l;
+            }
+            size -= 1.0;
+        };
+        // Choose the horizontal shift so the caret stays visible.
+        let caret_index = self.editor.caret();
+        let caret = layout.caret(caret_index);
+        let min_shift = expr.w - layout.width - 4.0;
+        let mut shift = if layout.width <= expr.w {
+            0.0
         } else {
-            c.text_right(w - 12.0, 32.0, expr_size, TEXT, &self.input);
+            (expr.w - 4.0 - caret.x).min(0.0).max(min_shift)
+        };
+        if shift.is_nan() {
+            shift = 0.0;
         }
-        c.end_clip();
+        self.display_view = Some(DisplayView {
+            layout: layout.clone(),
+            x: expr.x,
+            baseline,
+            shift,
+        });
+
+        c.begin_clip(expr);
+        if self.editor.is_empty() {
+            c.text(expr.x + 8.0, baseline - 0.45 * 26.0, 26.0, 0x8A7A5E, "0");
+            c.end_clip();
+        } else {
+            for op in &layout.ops {
+                match op {
+                    mathfmt::Op::Text {
+                        x,
+                        top,
+                        size: s,
+                        text,
+                    } => {
+                        c.text(expr.x + shift + x, baseline + top, *s, TEXT, text);
+                    }
+                    mathfmt::Op::Line { x0, x1, y, width } => {
+                        c.line(
+                            (expr.x + shift + x0, baseline + y),
+                            (expr.x + shift + x1, baseline + y),
+                            ACCENT,
+                            *width,
+                        );
+                    }
+                }
+            }
+            // Caret.
+            let cx = expr.x + shift + caret.x;
+            c.line(
+                (cx, baseline + caret.top),
+                (cx, baseline + caret.bottom()),
+                ACCENT,
+                2.0,
+            );
+            c.end_clip();
+        }
 
         if let Some(err) = &self.error {
-            c.text_right(w - 14.0, 76.0, 16.0, RED, err);
-            c.text_right(w - 14.0, 102.0, 10.0, MUTED, "AC clears");
+            c.text_right(w - 14.0, RESULT_TOP, 16.0, RED, err);
+            c.text_right(w - 14.0, RESULT_TOP + 26.0, 10.0, MUTED, "AC clears");
             return;
         }
         let Some(calc) = &self.calc else {
             c.text_right(
                 w - 14.0,
-                100.0,
+                DISPLAY_H - 22.0,
                 12.0,
                 MUTED,
                 "fraction · derivative · graph",
@@ -585,16 +698,26 @@ impl LiteApp {
         let decimal_mode = self.decimal_mode;
         match &calc.panel {
             Panel::Value(v) => {
-                let used = draw_value_block(c, v, decimal_mode, right, 62.0, false);
+                let used = draw_value_block(c, v, decimal_mode, right, RESULT_TOP, false);
                 if let Some(hint) = &v.pi_hint {
-                    c.text_right(right, 62.0 + used + 2.0, 12.0, MUTED, &format!("= {hint}"));
+                    c.text_right(
+                        right,
+                        RESULT_TOP + used + 2.0,
+                        12.0,
+                        MUTED,
+                        &format!("= {hint}"),
+                    );
                 }
             }
             Panel::Derivative(d) => {
-                c.text_right(right, 56.0, 12.0, MUTED, &format!("d/dx({})", d.original));
+                let header = match &d.at {
+                    Some(at) => format!("d/dx({})   x = {}", d.original, at.point),
+                    None => format!("d/dx({})", d.original),
+                };
+                c.text_right(right, RESULT_TOP, 11.0, MUTED, &header);
                 c.text_right(
                     right,
-                    72.0,
+                    RESULT_TOP + 16.0,
                     17.0,
                     0xF2F2F2,
                     &format!("f'(x) = {}", d.derivative),
@@ -605,23 +728,35 @@ impl LiteApp {
                         let dw = c.measure(20.0, den);
                         let bar_w = nw.max(dw) + 6.0;
                         let center = right - bar_w / 2.0;
-                        c.text(center - nw / 2.0, 96.0, 20.0, TEXT, num);
-                        c.line((right - bar_w, 121.0), (right, 121.0), ACCENT, 1.0);
-                        c.text(center - dw / 2.0, 124.0, 20.0, TEXT, den);
-                        c.text_right(right, 158.0, 10.0, MUTED, &format!("at x = {}", at.point));
+                        c.text(center - nw / 2.0, RESULT_TOP + 32.0, 20.0, TEXT, num);
+                        c.line(
+                            (right - bar_w, RESULT_TOP + 58.0),
+                            (right, RESULT_TOP + 58.0),
+                            ACCENT,
+                            1.0,
+                        );
+                        c.text(center - dw / 2.0, RESULT_TOP + 61.0, 20.0, TEXT, den);
                     } else {
                         let prefix = if at.value.decimal_approx { "≈ " } else { "" };
                         c.text_right(
                             right,
-                            96.0,
-                            30.0,
+                            RESULT_TOP + 34.0,
+                            26.0,
                             TEXT,
                             &format!("{prefix}{}", at.value.decimal),
                         );
                         if let Some((num, den)) = &at.value.fraction {
-                            c.text_right(right, 136.0, 12.0, MUTED, &format!("= {num}/{den}"));
+                            c.text_right(
+                                right,
+                                RESULT_TOP + 70.0,
+                                12.0,
+                                MUTED,
+                                &format!(
+                                    "{} {num}/{den}",
+                                    if at.value.decimal_approx { "≈" } else { "=" }
+                                ),
+                            );
                         }
-                        c.text_right(right, 154.0, 10.0, MUTED, &format!("at x = {}", at.point));
                     }
                 }
             }
