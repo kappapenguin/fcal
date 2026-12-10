@@ -1,0 +1,968 @@
+use std::path::PathBuf;
+use std::time::Instant;
+
+use crate::calc::calculate::{self, Calc, Panel, ValueView};
+use crate::calc::expr::AngleMode;
+use crate::calc::graph;
+use crate::calc::history::{self, Entry, History};
+use crate::calc::num::Num;
+use crate::keys::{Key, KeyDef, Kind, ROWS};
+use crate::ui_lite::canvas::{darken, lighten, Canvas, Rect, Rgb};
+
+const BG: Rgb = 0x0E1015;
+const PANEL: Rgb = 0x161A21;
+const DISPLAY_BG: Rgb = 0x0A0C10;
+const MID: Rgb = 0x222832;
+const BORDER: Rgb = 0x2D3440;
+const TEXT: Rgb = 0xE8EEF6;
+const MUTED: Rgb = 0x8C98A8;
+const ACCENT: Rgb = 0xFF9F43;
+const RED: Rgb = 0xE85454;
+const CURVE: Rgb = 0xFFB054;
+const NUM_KEY: Rgb = 0x343B48;
+const NUM_KEY_EDGE: Rgb = 0x485161;
+const FN_KEY: Rgb = 0x1E232C;
+const FN_KEY_EDGE: Rgb = 0x303743;
+const OP_KEY: Rgb = 0x23374C;
+const OP_KEY_EDGE: Rgb = 0x37506C;
+const AC_KEY: Rgb = 0x7A2E2E;
+const AC_KEY_EDGE: Rgb = 0xA04242;
+const EQ_KEY: Rgb = 0x1C5CA8;
+const EQ_KEY_EDGE: Rgb = 0x3C82D6;
+
+const DISPLAY_H: f32 = 176.0;
+const GAP: f32 = 5.0;
+const PAD: f32 = 8.0;
+const ROW_H: f32 = 26.0;
+const HIST_W: f32 = 360.0;
+const HIST_H: f32 = 460.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GraphBtn {
+    Fit,
+    Reset,
+    ZoomIn,
+    ZoomOut,
+}
+
+pub struct GraphState {
+    pub x_min: f64,
+    pub x_max: f64,
+    pub y_min: f64,
+    pub y_max: f64,
+    pub auto_y: bool,
+}
+
+impl Default for GraphState {
+    fn default() -> Self {
+        Self {
+            x_min: -10.0,
+            x_max: 10.0,
+            y_min: -6.0,
+            y_max: 6.0,
+            auto_y: true,
+        }
+    }
+}
+
+pub struct LiteApp {
+    input: String,
+    angle: AngleMode,
+    decimal_mode: bool,
+    ans: Option<Num>,
+    calc: Option<Calc>,
+    error: Option<String>,
+    history: History,
+    history_path: PathBuf,
+    history_loaded: bool,
+    show_history: bool,
+    show_graph: bool,
+    graph: GraphState,
+    hover: Option<Key>,
+    pressed: Option<Key>,
+    history_scroll: f32,
+    dragging_graph: bool,
+    drag_last: (f32, f32),
+    mouse: (f32, f32),
+    w: f32,
+    h: f32,
+    started: Instant,
+    pub(crate) startup_logged: bool,
+}
+
+impl LiteApp {
+    pub fn new(started: Instant) -> Self {
+        let history_path = history::history_path();
+        Self {
+            input: String::new(),
+            angle: AngleMode::Deg,
+            decimal_mode: false,
+            ans: None,
+            calc: None,
+            error: None,
+            history: History::default(),
+            history_path,
+            history_loaded: false,
+            show_history: false,
+            show_graph: false,
+            graph: GraphState::default(),
+            hover: None,
+            pressed: None,
+            history_scroll: 0.0,
+            dragging_graph: false,
+            drag_last: (0.0, 0.0),
+            mouse: (-1.0, -1.0),
+            w: 430.0,
+            h: 820.0,
+            started,
+            startup_logged: false,
+        }
+    }
+
+    pub fn resize(&mut self, w: f32, h: f32) {
+        self.w = w.max(200.0);
+        self.h = h.max(300.0);
+    }
+
+    pub fn phase(&self, label: &str) {
+        if let Some(path) = std::env::var_os("FCAL_PHASE_LOG") {
+            use std::io::Write;
+            if let Ok(mut f) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+            {
+                let _ = writeln!(
+                    f,
+                    "{} {:.2}",
+                    label,
+                    self.started.elapsed().as_secs_f64() * 1000.0
+                );
+            }
+        }
+    }
+
+    fn ensure_history(&mut self) {
+        if self.history_loaded {
+            return;
+        }
+        self.history = History::load_from(&self.history_path);
+        self.history_loaded = true;
+    }
+
+    pub fn after_first_paint(&mut self) {
+        if self.startup_logged {
+            return;
+        }
+        self.startup_logged = true;
+        if let Some(path) = std::env::var_os("FCAL_STARTUP_LOG") {
+            let ms = self.started.elapsed().as_secs_f64() * 1000.0;
+            let _ = std::fs::write(path, format!("{ms:.2}\n"));
+        }
+        // Keep the first frame free of disk I/O; history is only needed after this.
+        self.ensure_history();
+    }
+
+    fn graph_height(&self) -> f32 {
+        if !self.show_graph {
+            return 0.0;
+        }
+        let available = (self.h - DISPLAY_H - 230.0).max(140.0);
+        (self.h * 0.32).clamp(170.0, 320.0).min(available)
+    }
+
+    fn keypad_rect(&self) -> Rect {
+        Rect::new(
+            0.0,
+            DISPLAY_H,
+            self.w,
+            (self.h - DISPLAY_H - self.graph_height()).max(120.0),
+        )
+    }
+
+    fn graph_panel_rect(&self) -> Option<Rect> {
+        if !self.show_graph {
+            return None;
+        }
+        let gh = self.graph_height();
+        Some(Rect::new(0.0, self.h - gh, self.w, gh))
+    }
+
+    fn history_rect(&self) -> Option<Rect> {
+        if !self.show_history {
+            return None;
+        }
+        let w = HIST_W.min(self.w - 16.0);
+        let h = HIST_H.min(self.h - 40.0);
+        Some(Rect::new((self.w - w) / 2.0, (self.h - h) / 2.0, w, h))
+    }
+
+    fn key_rects(&self) -> Vec<(Rect, KeyDef)> {
+        let kp = self.keypad_rect();
+        let rows = ROWS.len() as f32;
+        let key_h = ((kp.h - PAD * 2.0 - GAP * (rows - 1.0)) / rows).max(24.0);
+        let content_w = kp.w.min(560.0);
+        let key_w = ((content_w - PAD * 2.0 - GAP * 4.0) / 5.0).max(30.0);
+        let total_w = key_w * 5.0 + GAP * 4.0;
+        let x0 = kp.x + (kp.w - total_w) / 2.0;
+        let y0 = kp.y + PAD;
+        let mut out = Vec::with_capacity(40);
+        for (r, row) in ROWS.iter().enumerate() {
+            for (col, def) in row.iter().enumerate() {
+                let rect = Rect::new(
+                    x0 + col as f32 * (key_w + GAP),
+                    y0 + r as f32 * (key_h + GAP),
+                    key_w,
+                    key_h,
+                );
+                out.push((rect, *def));
+            }
+        }
+        out
+    }
+
+    fn graph_header_buttons(&self, panel: Rect) -> [(Rect, GraphBtn); 4] {
+        let y = panel.y + 4.0;
+        let h = 20.0;
+        let rx = panel.right() - 8.0;
+        let zoom_w = 24.0;
+        let plus = Rect::new(rx - zoom_w, y, zoom_w, h);
+        let minus = Rect::new(plus.x - zoom_w - 4.0, y, zoom_w, h);
+        let fit = Rect::new(minus.x - 34.0 - 4.0, y, 34.0, h);
+        let reset = Rect::new(fit.x - 46.0 - 4.0, y, 46.0, h);
+        [
+            (fit, GraphBtn::Fit),
+            (reset, GraphBtn::Reset),
+            (plus, GraphBtn::ZoomIn),
+            (minus, GraphBtn::ZoomOut),
+        ]
+    }
+
+    fn graph_plot_rect(&self, panel: Rect) -> Rect {
+        Rect::new(
+            panel.x + PAD,
+            panel.y + 28.0,
+            panel.w - PAD * 2.0,
+            panel.h - 28.0 - PAD,
+        )
+    }
+
+    fn graph_expr(&self) -> Result<Option<crate::calc::expr::Expr>, String> {
+        if self.input.trim().is_empty() {
+            return Ok(None);
+        }
+        calculate::parse_expression(&self.input).map(Some)
+    }
+
+    // ---------------------------------------------------------------- input
+
+    pub fn pointer_move(&mut self, x: f32, y: f32) {
+        self.mouse = (x, y);
+        if self.dragging_graph {
+            if let Some(panel) = self.graph_panel_rect() {
+                let plot = self.graph_plot_rect(panel);
+                if plot.h > 0.0 {
+                    let dx = x - self.drag_last.0;
+                    let dy = y - self.drag_last.1;
+                    let xs = self.graph.x_max - self.graph.x_min;
+                    let ys = self.graph.y_max - self.graph.y_min;
+                    self.graph.x_min -= dx as f64 / plot.w as f64 * xs;
+                    self.graph.x_max -= dx as f64 / plot.w as f64 * xs;
+                    if dy.abs() > 0.01 {
+                        self.graph.y_min += dy as f64 / plot.h as f64 * ys;
+                        self.graph.y_max += dy as f64 / plot.h as f64 * ys;
+                        self.graph.auto_y = false;
+                    }
+                }
+            }
+            self.drag_last = (x, y);
+        }
+        self.hover = self
+            .key_rects()
+            .into_iter()
+            .find(|(r, _)| r.contains((x, y)))
+            .map(|(_, def)| def.key);
+    }
+
+    pub fn pointer_down(&mut self, x: f32, y: f32) {
+        self.mouse = (x, y);
+        self.hover = None;
+
+        if let Some(hist) = self.history_rect() {
+            if hist.contains((x, y)) {
+                self.handle_history_click(hist, x, y);
+                return;
+            }
+            self.show_history = false;
+        }
+
+        if let Some(panel) = self.graph_panel_rect() {
+            for (rect, btn) in self.graph_header_buttons(panel) {
+                if rect.contains((x, y)) {
+                    match btn {
+                        GraphBtn::Fit => self.graph.auto_y = true,
+                        GraphBtn::Reset => self.graph = GraphState::default(),
+                        GraphBtn::ZoomIn => self.zoom_graph(0.75, None),
+                        GraphBtn::ZoomOut => self.zoom_graph(1.35, None),
+                    }
+                    return;
+                }
+            }
+            let plot = self.graph_plot_rect(panel);
+            if plot.contains((x, y)) {
+                self.dragging_graph = true;
+                self.drag_last = (x, y);
+                return;
+            }
+        }
+
+        for (rect, def) in self.key_rects() {
+            if rect.contains((x, y)) {
+                self.pressed = Some(def.key);
+                self.hover = Some(def.key);
+                return;
+            }
+        }
+    }
+
+    pub fn pointer_up(&mut self, x: f32, y: f32) {
+        self.dragging_graph = false;
+        if let Some(key) = self.pressed.take() {
+            let hit = self
+                .key_rects()
+                .into_iter()
+                .find(|(r, def)| r.contains((x, y)) && def.key == key);
+            if let Some((_, def)) = hit {
+                self.handle_key(def.key);
+            }
+        }
+        self.hover = self
+            .key_rects()
+            .into_iter()
+            .find(|(r, _)| r.contains((x, y)))
+            .map(|(_, def)| def.key);
+    }
+
+    pub fn wheel(&mut self, dy: f32, x: f32, y: f32) {
+        if let Some(hist) = self.history_rect() {
+            if hist.contains((x, y)) {
+                let list_h = hist.h - 48.0;
+                let max = (self.history.entries.len() as f32 * ROW_H - list_h).max(0.0);
+                self.history_scroll = (self.history_scroll - dy * 0.6).clamp(0.0, max);
+                return;
+            }
+        }
+        if let Some(panel) = self.graph_panel_rect() {
+            let plot = self.graph_plot_rect(panel);
+            if plot.contains((x, y)) {
+                let factor = (-dy as f64 * 0.0018).exp();
+                let anchor = (
+                    self.graph.x_min
+                        + (x - plot.x) as f64 / plot.w as f64
+                            * (self.graph.x_max - self.graph.x_min),
+                    self.graph.y_max
+                        - (y - plot.y) as f64 / plot.h as f64
+                            * (self.graph.y_max - self.graph.y_min),
+                );
+                self.zoom_graph(factor, Some(anchor));
+            }
+        }
+    }
+
+    pub fn key_char(&mut self, ch: char) {
+        match ch {
+            '\r' | '\n' => self.evaluate(),
+            '\u{8}' => self.backspace(),
+            '\u{1b}' => self.clear(),
+            '=' => self.evaluate(),
+            c if !c.is_control() => {
+                self.input.push(c);
+                self.error = None;
+            }
+            _ => {}
+        }
+    }
+
+    pub fn backspace(&mut self) {
+        self.input.pop();
+    }
+
+    pub fn enter(&mut self) {
+        self.evaluate();
+    }
+
+    pub fn escape(&mut self) {
+        self.clear();
+    }
+
+    fn handle_history_click(&mut self, hist: Rect, x: f32, y: f32) {
+        let close = Rect::new(hist.right() - 48.0, hist.y + 8.0, 40.0, 20.0);
+        let clear = Rect::new(hist.right() - 104.0, hist.y + 8.0, 48.0, 20.0);
+        if close.contains((x, y)) {
+            self.show_history = false;
+            return;
+        }
+        if clear.contains((x, y)) {
+            self.history.clear();
+            self.history.save_to(&self.history_path);
+            self.history_scroll = 0.0;
+            return;
+        }
+        let list_top = hist.y + 40.0;
+        let list_h = hist.h - 48.0;
+        if y >= list_top && y <= list_top + list_h {
+            let idx = ((y - list_top + self.history_scroll) / ROW_H) as usize;
+            if let Some(entry) = self.history.entries.get(idx).cloned() {
+                self.input = entry.expr;
+                self.angle = if entry.angle == "RAD" {
+                    AngleMode::Rad
+                } else {
+                    AngleMode::Deg
+                };
+                self.show_history = false;
+                self.evaluate();
+            }
+        }
+    }
+
+    fn zoom_graph(&mut self, factor: f64, anchor: Option<(f64, f64)>) {
+        if !factor.is_finite() || factor <= 0.0 {
+            return;
+        }
+        let (ax, ay) = anchor.unwrap_or((
+            (self.graph.x_min + self.graph.x_max) / 2.0,
+            (self.graph.y_min + self.graph.y_max) / 2.0,
+        ));
+        self.graph.x_min = ax + (self.graph.x_min - ax) * factor;
+        self.graph.x_max = ax + (self.graph.x_max - ax) * factor;
+        if !self.graph.auto_y {
+            self.graph.y_min = ay + (self.graph.y_min - ay) * factor;
+            self.graph.y_max = ay + (self.graph.y_max - ay) * factor;
+        }
+    }
+
+    fn handle_key(&mut self, key: Key) {
+        match key {
+            Key::Insert(text) => {
+                self.input.push_str(text);
+                self.error = None;
+            }
+            Key::Back => {
+                self.input.pop();
+            }
+            Key::Clear => self.clear(),
+            Key::Eval => self.evaluate(),
+            Key::ToggleAngle => {
+                self.angle = self.angle.toggled();
+                if self.calc.is_some() {
+                    self.evaluate();
+                }
+            }
+            Key::ToggleDecimal => self.decimal_mode = !self.decimal_mode,
+            Key::ToggleGraph => {
+                self.show_graph = !self.show_graph;
+                if self.show_graph {
+                    self.graph.auto_y = true;
+                    self.error = None;
+                }
+            }
+            Key::ToggleHistory => {
+                self.ensure_history();
+                self.show_history = !self.show_history;
+            }
+            Key::Ans => {
+                if self.ans.is_some() {
+                    self.input.push_str("Ans");
+                }
+            }
+        }
+    }
+
+    fn clear(&mut self) {
+        self.input.clear();
+        self.calc = None;
+        self.error = None;
+    }
+
+    fn evaluate(&mut self) {
+        self.ensure_history();
+        let input = self.input.trim().to_string();
+        if input.is_empty() {
+            return;
+        }
+        match calculate::calculate(input.as_str(), self.angle, self.ans) {
+            Ok(calc) => {
+                if let Some(v) = calc.value {
+                    self.ans = Some(v);
+                }
+                let entry = Entry {
+                    expr: input,
+                    result: calc.summary(),
+                    angle: self.angle.label().to_string(),
+                    ts: history::now_ts(),
+                };
+                self.history.push(entry);
+                self.history.save_to(&self.history_path);
+                self.calc = Some(calc);
+                self.error = None;
+            }
+            Err(err) => self.error = Some(err),
+        }
+    }
+
+    // ----------------------------------------------------------------- draw
+
+    pub fn draw<C: Canvas>(&mut self, c: &mut C) {
+        let (w, h) = (self.w, self.h);
+        c.fill_rect(Rect::new(0.0, 0.0, w, h), BG, 0.0);
+        self.draw_display(c);
+        if self.show_graph {
+            self.draw_graph(c);
+        }
+        self.draw_keypad(c);
+        if self.show_history {
+            self.draw_history(c);
+        }
+    }
+
+    fn draw_display<C: Canvas>(&mut self, c: &mut C) {
+        let w = self.w;
+        c.fill_rect(Rect::new(0.0, 0.0, w, DISPLAY_H), DISPLAY_BG, 0.0);
+
+        let badge = Rect::new(12.0, 8.0, 46.0, 20.0);
+        c.fill_rect(badge, MID, 6.0);
+        c.text_center(
+            badge.cx(),
+            badge.y + (badge.h - 10.0 * 1.3) / 2.0,
+            10.0,
+            TEXT,
+            self.angle.label(),
+        );
+        c.text(
+            66.0,
+            12.0,
+            10.0,
+            MUTED,
+            if self.decimal_mode {
+                "S⇔D: decimal"
+            } else {
+                "S⇔D: fraction"
+            },
+        );
+        c.text_right(w - 12.0, 12.0, 10.0, MUTED, "fcal");
+
+        let expr_size = 23.0;
+        let avail = w - 24.0;
+        let expr_w = c.measure(expr_size, &self.input);
+        c.begin_clip(Rect::new(0.0, 28.0, w, 36.0));
+        if self.input.is_empty() {
+            c.text(12.0, 32.0, expr_size, 0x4A5464, "0");
+        } else if expr_w <= avail {
+            c.text(12.0, 32.0, expr_size, TEXT, &self.input);
+        } else {
+            c.text_right(w - 12.0, 32.0, expr_size, TEXT, &self.input);
+        }
+        c.end_clip();
+
+        if let Some(err) = &self.error {
+            c.text_right(w - 14.0, 76.0, 16.0, RED, err);
+            c.text_right(w - 14.0, 102.0, 10.0, MUTED, "AC clears");
+            return;
+        }
+        let Some(calc) = &self.calc else {
+            c.text_right(
+                w - 14.0,
+                100.0,
+                12.0,
+                MUTED,
+                "fraction · derivative · graph",
+            );
+            return;
+        };
+        let right = w - 14.0;
+        let decimal_mode = self.decimal_mode;
+        match &calc.panel {
+            Panel::Value(v) => {
+                let used = draw_value_block(c, v, decimal_mode, right, 62.0, false);
+                if let Some(hint) = &v.pi_hint {
+                    c.text_right(right, 62.0 + used + 2.0, 12.0, MUTED, &format!("= {hint}"));
+                }
+            }
+            Panel::Derivative(d) => {
+                c.text_right(right, 56.0, 12.0, MUTED, &format!("d/dx({})", d.original));
+                c.text_right(
+                    right,
+                    72.0,
+                    17.0,
+                    0xC4D2E2,
+                    &format!("f'(x) = {}", d.derivative),
+                );
+                if let Some(at) = &d.at {
+                    if let (Some((num, den)), false) = (&at.value.fraction, decimal_mode) {
+                        let nw = c.measure(20.0, num);
+                        let dw = c.measure(20.0, den);
+                        c.text_right(right, 96.0, 20.0, TEXT, num);
+                        let bar_w = nw.max(dw) + 6.0;
+                        c.line((right - bar_w, 121.0), (right, 121.0), TEXT, 1.0);
+                        c.text_right(right, 124.0, 20.0, TEXT, den);
+                        c.text_right(right, 158.0, 10.0, MUTED, &format!("at x = {}", at.point));
+                    } else {
+                        let prefix = if at.value.decimal_approx { "≈ " } else { "" };
+                        c.text_right(
+                            right,
+                            96.0,
+                            30.0,
+                            TEXT,
+                            &format!("{prefix}{}", at.value.decimal),
+                        );
+                        if let Some((num, den)) = &at.value.fraction {
+                            c.text_right(right, 136.0, 12.0, MUTED, &format!("= {num}/{den}"));
+                        }
+                        c.text_right(right, 154.0, 10.0, MUTED, &format!("at x = {}", at.point));
+                    }
+                }
+            }
+        }
+    }
+
+    fn draw_keypad<C: Canvas>(&mut self, c: &mut C) {
+        let mouse = self.mouse;
+        for (rect, def) in self.key_rects() {
+            let label = if def.key == Key::ToggleAngle {
+                self.angle.label()
+            } else {
+                def.label
+            };
+            let (base, edge, text_color) = key_palette(def.kind);
+            let is_hover = rect.contains(mouse) && self.hover == Some(def.key);
+            let is_pressed = self.pressed == Some(def.key) && rect.contains(mouse);
+            let fill = if is_pressed {
+                darken(base, 18)
+            } else if is_hover {
+                lighten(base, 14)
+            } else {
+                base
+            };
+            let r = if is_pressed {
+                rect.offset(0.0, 1.0)
+            } else {
+                rect
+            };
+            c.fill_rect(r, fill, 9.0);
+            let accent = def.key == Key::ToggleDecimal && self.decimal_mode;
+            c.stroke_rect(
+                r,
+                if accent { ACCENT } else { edge },
+                9.0,
+                if accent { 1.6 } else { 1.0 },
+            );
+            let size = match def.kind {
+                Kind::Num => 19.0,
+                Kind::Equals => 22.0,
+                _ => 14.0,
+            };
+            c.text_center(
+                r.cx(),
+                r.y + (r.h - size * 1.3) / 2.0,
+                size,
+                text_color,
+                label,
+            );
+        }
+    }
+
+    fn draw_graph<C: Canvas>(&mut self, c: &mut C) {
+        let Some(panel) = self.graph_panel_rect() else {
+            return;
+        };
+        c.fill_rect(panel, BG, 0.0);
+        c.line((panel.x, panel.y), (panel.right(), panel.y), BORDER, 1.0);
+
+        c.text(panel.x + 10.0, panel.y + 8.0, 10.0, MUTED, "GRAPH");
+        match self.graph_expr() {
+            Ok(Some(expr)) => {
+                c.begin_clip(Rect::new(
+                    panel.x + 54.0,
+                    panel.y + 6.0,
+                    panel.w - 240.0,
+                    20.0,
+                ));
+                c.text(
+                    panel.x + 64.0,
+                    panel.y + 7.0,
+                    12.0,
+                    CURVE,
+                    &format!("y = {}", crate::calc::format::expr_to_string(&expr)),
+                );
+                c.end_clip();
+            }
+            Ok(None) => {
+                c.text(
+                    panel.x + 64.0,
+                    panel.y + 7.0,
+                    12.0,
+                    MUTED,
+                    "enter a function of x",
+                );
+            }
+            Err(err) => {
+                c.text(panel.x + 64.0, panel.y + 7.0, 12.0, RED, &err);
+            }
+        }
+        for (rect, btn) in self.graph_header_buttons(panel) {
+            let label = match btn {
+                GraphBtn::Fit => "Fit",
+                GraphBtn::Reset => "Reset",
+                GraphBtn::ZoomIn => "+",
+                GraphBtn::ZoomOut => "−",
+            };
+            c.fill_rect(rect, FN_KEY, 5.0);
+            c.stroke_rect(rect, FN_KEY_EDGE, 5.0, 1.0);
+            c.text_center(rect.cx(), rect.y + 4.0, 11.0, TEXT, label);
+        }
+
+        let plot = self.graph_plot_rect(panel);
+        c.fill_rect(plot, DISPLAY_BG, 8.0);
+        c.begin_clip(plot);
+
+        let expr = self.graph_expr().ok().flatten();
+        let samples = expr
+            .as_ref()
+            .map(|e| graph::sample(e, self.angle, self.graph.x_min, self.graph.x_max, 800));
+        if self.graph.auto_y {
+            if let Some(s) = &samples {
+                if let Some((lo, hi)) = graph::fit_y(&s.points) {
+                    self.graph.y_min = lo;
+                    self.graph.y_max = hi;
+                }
+            }
+        }
+        if self.graph.y_max <= self.graph.y_min {
+            self.graph.y_min = -1.0;
+            self.graph.y_max = 1.0;
+        }
+        if self.graph.x_max <= self.graph.x_min {
+            self.graph.x_min = -1.0;
+            self.graph.x_max = 1.0;
+        }
+
+        let xs = (self.graph.x_max - self.graph.x_min) as f32;
+        let ys = (self.graph.y_max - self.graph.y_min) as f32;
+        let to_px = |x: f64, y: f64| -> (f32, f32) {
+            (
+                plot.x + ((x - self.graph.x_min) / xs as f64) as f32 * plot.w,
+                plot.bottom() - ((y - self.graph.y_min) / ys as f64) as f32 * plot.h,
+            )
+        };
+
+        let x_step = graph::nice_step(xs as f64 / 8.0) as f32;
+        let y_step = graph::nice_step(ys as f64 / 6.0) as f32;
+        let mut gx = (self.graph.x_min as f32 / x_step).ceil() * x_step;
+        while gx <= self.graph.x_max as f32 {
+            let sx = to_px(gx as f64, 0.0).0;
+            c.line((sx, plot.y), (sx, plot.bottom()), 0x1C212A, 1.0);
+            if gx.abs() > x_step * 0.01 && sx > plot.x + 14.0 && sx < plot.right() - 14.0 {
+                c.text_center(
+                    sx,
+                    plot.bottom() - 13.0,
+                    9.0,
+                    0x687485,
+                    &tick_label(gx as f64, x_step as f64),
+                );
+            }
+            gx += x_step;
+        }
+        let mut gy = (self.graph.y_min as f32 / y_step).ceil() * y_step;
+        while gy <= self.graph.y_max as f32 {
+            let sy = to_px(0.0, gy as f64).1;
+            c.line((plot.x, sy), (plot.right(), sy), 0x1C212A, 1.0);
+            if gy.abs() > y_step * 0.01 {
+                c.text(
+                    plot.x + 4.0,
+                    sy - 5.0,
+                    9.0,
+                    0x687485,
+                    &tick_label(gy as f64, y_step as f64),
+                );
+            }
+            gy += y_step;
+        }
+        if self.graph.y_min < 0.0 && self.graph.y_max > 0.0 {
+            let y = to_px(0.0, 0.0).1;
+            c.line((plot.x, y), (plot.right(), y), 0x465264, 1.0);
+        }
+        if self.graph.x_min < 0.0 && self.graph.x_max > 0.0 {
+            let x = to_px(0.0, 0.0).0;
+            c.line((x, plot.y), (x, plot.bottom()), 0x465264, 1.0);
+        }
+
+        if let Some(s) = &samples {
+            let mut seg: Vec<(f32, f32)> = Vec::new();
+            let mut last_y: Option<f64> = None;
+            let break_out = (ys * 50.0) as f64;
+            for (x, y) in &s.points {
+                let Some(y) = y else {
+                    if seg.len() >= 2 {
+                        c.polyline(&seg, CURVE, 1.5);
+                    }
+                    seg.clear();
+                    last_y = None;
+                    continue;
+                };
+                let jump = last_y.map(|py| (y - py).abs() > break_out).unwrap_or(false);
+                if jump || *y < self.graph.y_min - break_out || *y > self.graph.y_max + break_out {
+                    if seg.len() >= 2 {
+                        c.polyline(&seg, CURVE, 1.5);
+                    }
+                    seg.clear();
+                }
+                seg.push(to_px(*x, *y));
+                last_y = Some(*y);
+            }
+            if seg.len() >= 2 {
+                c.polyline(&seg, CURVE, 1.5);
+            }
+        }
+        c.end_clip();
+        c.stroke_rect(plot, BORDER, 8.0, 1.0);
+    }
+
+    fn draw_history<C: Canvas>(&mut self, c: &mut C) {
+        self.ensure_history();
+        let Some(hist) = self.history_rect() else {
+            return;
+        };
+        let shadow = hist.offset(3.0, 3.0);
+        c.fill_rect(shadow, 0x05070A, 10.0);
+        c.fill_rect(hist, PANEL, 10.0);
+        c.stroke_rect(hist, BORDER, 10.0, 1.0);
+        c.text(hist.x + 12.0, hist.y + 12.0, 11.0, MUTED, "HISTORY");
+        c.text(
+            hist.x + 70.0,
+            hist.y + 12.0,
+            10.0,
+            MUTED,
+            &format!("{} entries", self.history.entries.len()),
+        );
+        let clear = Rect::new(hist.right() - 104.0, hist.y + 8.0, 48.0, 20.0);
+        let close = Rect::new(hist.right() - 48.0, hist.y + 8.0, 40.0, 20.0);
+        c.fill_rect(clear, MID, 4.0);
+        c.text_center(clear.cx(), clear.y + 4.0, 10.0, TEXT, "Clear");
+        c.fill_rect(close, MID, 4.0);
+        c.text_center(close.cx(), close.y + 4.0, 10.0, TEXT, "Close");
+        c.line(
+            (hist.x + 8.0, hist.y + 34.0),
+            (hist.right() - 8.0, hist.y + 34.0),
+            BORDER,
+            1.0,
+        );
+
+        let list = Rect::new(hist.x + 8.0, hist.y + 40.0, hist.w - 16.0, hist.h - 48.0);
+        c.begin_clip(list);
+        if self.history.entries.is_empty() {
+            c.text(
+                list.x + 4.0,
+                list.y + 8.0,
+                12.0,
+                MUTED,
+                "no calculations yet",
+            );
+        }
+        let hovered_idx = if list.contains(self.mouse) {
+            let idx = ((self.mouse.1 - list.y + self.history_scroll) / ROW_H) as usize;
+            if idx < self.history.entries.len() {
+                Some(idx)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        for (i, entry) in self.history.entries.iter().enumerate() {
+            let y = list.y + i as f32 * ROW_H - self.history_scroll;
+            if y + ROW_H < list.y || y > list.bottom() {
+                continue;
+            }
+            if Some(i) == hovered_idx {
+                c.fill_rect(Rect::new(list.x, y, list.w, ROW_H), MID, 4.0);
+            }
+            let text = format!("{}  =  {}", entry.expr, entry.result);
+            c.text(list.x + 6.0, y + 6.0, 12.0, TEXT, &text);
+        }
+        c.end_clip();
+    }
+}
+
+fn draw_value_block<C: Canvas>(
+    c: &mut C,
+    v: &ValueView,
+    decimal_mode: bool,
+    right: f32,
+    top: f32,
+    compact: bool,
+) -> f32 {
+    let show_fraction = v.fraction.is_some() && !decimal_mode;
+    if show_fraction {
+        let (num, den) = v.fraction.as_ref().expect("checked");
+        let num_size = if compact { 20.0 } else { 27.0 };
+        let den_size = if compact { 20.0 } else { 27.0 };
+        let dec_size = 12.0;
+        let nw = c.measure(num_size, num);
+        let dw = c.measure(den_size, den);
+        c.text_right(right, top, num_size, TEXT, num);
+        let bar_y = top + num_size * 1.3 + 3.0;
+        let bar_w = nw.max(dw) + 6.0;
+        c.line((right - bar_w, bar_y), (right, bar_y), TEXT, 1.2);
+        c.text_right(right, bar_y + 3.0, den_size, TEXT, den);
+        let dec_y = bar_y + 3.0 + den_size * 1.3 + 2.0;
+        let prefix = if v.decimal_approx { "≈" } else { "=" };
+        c.text_right(
+            right,
+            dec_y,
+            dec_size,
+            MUTED,
+            &format!("{prefix} {}", v.decimal),
+        );
+        dec_y + dec_size * 1.3
+    } else {
+        let prefix = if v.decimal_approx { "≈ " } else { "" };
+        let size = if compact { 28.0 } else { 34.0 };
+        c.text_right(right, top, size, TEXT, &format!("{prefix}{}", v.decimal));
+        if decimal_mode {
+            if let Some((num, den)) = &v.fraction {
+                c.text_right(
+                    right,
+                    top + size * 1.3 + 2.0,
+                    12.0,
+                    MUTED,
+                    &format!("= {num}/{den}"),
+                );
+                return size * 1.3 + 18.0;
+            }
+        }
+        size * 1.3
+    }
+}
+
+fn tick_label(v: f64, step: f64) -> String {
+    if step >= 1.0 {
+        format!("{}", v.round() as i64)
+    } else if step >= 0.1 {
+        format!("{v:.1}")
+    } else if step >= 0.01 {
+        format!("{v:.2}")
+    } else {
+        crate::calc::format::format_real(v)
+    }
+}
+
+fn key_palette(kind: Kind) -> (Rgb, Rgb, Rgb) {
+    match kind {
+        Kind::Num => (NUM_KEY, NUM_KEY_EDGE, TEXT),
+        Kind::Fn => (FN_KEY, FN_KEY_EDGE, 0xCED8E4),
+        Kind::Op => (OP_KEY, OP_KEY_EDGE, 0xD6E8FA),
+        Kind::Accent => (AC_KEY, AC_KEY_EDGE, 0xFFE2E2),
+        Kind::Equals => (EQ_KEY, EQ_KEY_EDGE, 0xFFFFFF),
+        Kind::Toggle => (FN_KEY, FN_KEY_EDGE, 0xCED8E4),
+    }
+}

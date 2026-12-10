@@ -1,0 +1,8 @@
+/target
+/.agents/
+HANDOFF.md
+*.apk
+.DS_Store
+Thumbs.db
+
+/requirements.md
