@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::time::Instant;
 
 use windows_sys::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
+use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
 use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreatePen,
     CreateRectRgn, CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect,
@@ -65,7 +66,11 @@ impl GdiCanvas<'_> {
         if let Some(f) = self.fonts.get(&height) {
             return *f;
         }
-        let face = windows_sys::core::w!("Segoe UI");
+        let face = if bucket >= 23.0 {
+            windows_sys::core::w!("Cambria")
+        } else {
+            windows_sys::core::w!("Segoe UI")
+        };
         let font = unsafe {
             CreateFontW(
                 height,
@@ -567,6 +572,23 @@ pub fn run() {
         if hwnd.is_null() {
             return;
         }
+        // Match the window chrome to the warm dark UI where supported.
+        let dark: i32 = 1;
+        let _ = DwmSetWindowAttribute(hwnd, 20, &dark as *const i32 as *const core::ffi::c_void, 4);
+        let caption: u32 = 0x000C1012;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            35,
+            &caption as *const u32 as *const core::ffi::c_void,
+            4,
+        );
+        let border: u32 = 0x0028475A;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            36,
+            &border as *const u32 as *const core::ffi::c_void,
+            4,
+        );
         ShowWindow(hwnd, SW_SHOW);
         (*app).phase("shown");
         UpdateWindow(hwnd);

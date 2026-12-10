@@ -34,6 +34,11 @@ const fn k(label: &'static str, key: Key, kind: Kind) -> KeyDef {
     KeyDef { label, key, kind }
 }
 
+#[cfg(target_os = "android")]
+pub const SD_LABEL: &str = "S-D";
+#[cfg(not(target_os = "android"))]
+pub const SD_LABEL: &str = "S⇔D";
+
 /// Function rows on top, number block below (5 columns x 8 rows).
 pub const ROWS: [[KeyDef; 5]; 8] = [
     [
@@ -41,7 +46,7 @@ pub const ROWS: [[KeyDef; 5]; 8] = [
         k("d/dx", Key::Insert("deriv("), Kind::Fn),
         k("GRAPH", Key::ToggleGraph, Kind::Toggle),
         k("HIST", Key::ToggleHistory, Kind::Toggle),
-        k("S⇔D", Key::ToggleDecimal, Kind::Toggle),
+        k(SD_LABEL, Key::ToggleDecimal, Kind::Toggle),
     ],
     [
         k("x²", Key::Insert("^2"), Kind::Fn),

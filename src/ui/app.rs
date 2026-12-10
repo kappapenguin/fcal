@@ -51,7 +51,7 @@ impl FcalApp {
             graph: GraphState::default(),
             started,
             startup_logged: false,
-            want_focus: true,
+            want_focus: false,
         }
     }
 
@@ -88,7 +88,6 @@ impl FcalApp {
                 self.error = Some(err);
             }
         }
-        self.want_focus = true;
     }
 
     fn handle_key(&mut self, key: Key) {
@@ -96,17 +95,14 @@ impl FcalApp {
             Key::Insert(text) => {
                 self.input.push_str(text);
                 self.error = None;
-                self.want_focus = true;
             }
             Key::Back => {
                 self.input.pop();
-                self.want_focus = true;
             }
             Key::Clear => {
                 self.input.clear();
                 self.error = None;
                 self.calc = None;
-                self.want_focus = true;
             }
             Key::Eval => self.evaluate(),
             Key::ToggleAngle => {
@@ -127,7 +123,6 @@ impl FcalApp {
                 if self.ans.is_some() {
                     self.input.push_str("Ans");
                 }
-                self.want_focus = true;
             }
         }
     }
@@ -140,6 +135,8 @@ impl FcalApp {
                     .inner_margin(Margin::symmetric(12, 8)),
             )
             .show(ctx, |ui| {
+                // Safe-area padding for the Android status bar.
+                ui.add_space(28.0);
                 ui.horizontal(|ui| {
                     let badge =
                         egui::Button::new(RichText::new(self.angle.label()).size(11.0).strong())
@@ -155,9 +152,9 @@ impl FcalApp {
                     }
                     ui.label(
                         RichText::new(if self.decimal_mode {
-                            "S⇔D: decimal"
+                            "S-D: decimal"
                         } else {
-                            "S⇔D: fraction"
+                            "S-D: fraction"
                         })
                         .size(10.0)
                         .color(theme::MUTED),
@@ -217,7 +214,7 @@ impl FcalApp {
                     RichText::new(format!("f'(x) = {}", d.derivative))
                         .monospace()
                         .size(17.0)
-                        .color(Color32::from_rgb(196, 210, 226)),
+                        .color(Color32::from_rgb(216, 196, 156)),
                 );
                 if let Some(at) = &d.at {
                     value_lines(ui, &at.value, decimal_mode);

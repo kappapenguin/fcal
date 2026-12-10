@@ -10,23 +10,23 @@ fn palette(kind: Kind) -> (Color32, Color32, Color32) {
         Kind::Fn => (
             theme::FN_KEY,
             theme::FN_KEY_EDGE,
-            Color32::from_rgb(206, 216, 228),
+            Color32::from_rgb(216, 196, 156),
         ),
         Kind::Op => (
             theme::OP_KEY,
             theme::OP_KEY_EDGE,
-            Color32::from_rgb(214, 232, 250),
+            Color32::from_rgb(201, 227, 214),
         ),
         Kind::Accent => (
             theme::AC_KEY,
             theme::AC_KEY_EDGE,
-            Color32::from_rgb(255, 226, 226),
+            Color32::from_rgb(246, 214, 200),
         ),
-        Kind::Equals => (theme::EQ_KEY, theme::EQ_KEY_EDGE, Color32::WHITE),
+        Kind::Equals => (theme::EQ_KEY, theme::EQ_KEY_EDGE, theme::EQ_TEXT),
         Kind::Toggle => (
             theme::FN_KEY,
             theme::FN_KEY_EDGE,
-            Color32::from_rgb(206, 216, 228),
+            Color32::from_rgb(216, 196, 156),
         ),
     }
 }
@@ -36,9 +36,13 @@ pub fn show(ui: &mut egui::Ui, angle: AngleMode, decimal_mode: bool) -> Option<K
     let gap = 5.0;
     let rows = ROWS.len() as f32;
     let avail = ui.available_size();
-    let key_h = ((avail.y - gap * (rows - 1.0) - 6.0) / rows).clamp(31.0, 62.0);
+    let avail_h = (avail.y - 28.0).max(120.0);
+    let key_h = ((avail_h - gap * (rows - 1.0) - 6.0) / rows).clamp(31.0, 96.0);
     let width = avail.x.min(560.0);
     let key_w = ((width - gap * 4.0 - 6.0) / 5.0).max(38.0);
+    let num_font = (key_h * 0.30).clamp(19.0, 30.0);
+    let eq_font = (key_h * 0.34).clamp(22.0, 34.0);
+    let fn_font = (key_h * 0.21).clamp(14.0, 20.0);
 
     ui.with_layout(Layout::top_down(Align::Center), |ui| {
         ui.spacing_mut().item_spacing = Vec2::new(gap, gap);
@@ -56,9 +60,9 @@ pub fn show(ui: &mut egui::Ui, angle: AngleMode, decimal_mode: bool) -> Option<K
                     let mut button = egui::Button::new(
                         RichText::new(label)
                             .size(match def.kind {
-                                Kind::Num => 19.0,
-                                Kind::Equals => 22.0,
-                                _ => 14.0,
+                                Kind::Num => num_font,
+                                Kind::Equals => eq_font,
+                                _ => fn_font,
                             })
                             .color(text_color)
                             .strong(),
