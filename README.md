@@ -41,7 +41,19 @@ OS のプロセス生成・初回スキャンはアプリ外のコストとし�
 - **ビルド直後の初回起動だけ**はプロセス値が 50〜70ms になることがあります。Windows が新しい
   exe をスキャンし、コードページを初回ロードするためです（アプリ内部時間は 33〜42ms）。
 - GPU コンテキストを生成しないため、起動時間とメモリは GPU ドライバに依存しません。
-- Android 版は実機・エミュレータ未接続のため性能未計測です（UI は egui、APK のビルドのみ確認済み）。
+
+### Android（参考値）
+
+エミュレータ（API 35 / x86_64 / SwiftShader）で `scripts\measure_android.ps1` により実測。
+
+| 対象 | `am start -W` TotalTime | TOTAL PSS |
+| --- | --- | --- |
+| fcal | 219〜302ms | 43.5MB |
+| 最小 NativeActivity（単色塗りのみ） | 237〜296ms | 28.1MB |
+
+Android は zygote / ART / SurfaceFlinger の固定コストを持ち、単色を塗るだけの
+ネイティブアプリでも 50ms / 10MB を満たしません。そのため 50ms / 10MB の数値目標は
+Windows 版に対して定義しています。Android 版は同じ計算エンジンで機能を提供します。
 
 ## ビルド
 
