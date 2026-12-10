@@ -19,9 +19,9 @@ Windows 版は GPU を使わないネイティブ Win32 + GDI、Android 版は�
 
 | 指標 | 実測 |
 | --- | --- |
-| 起動（cold / warm） | 33〜42ms / 19〜24ms |
-| メモリ（Working Set / Private） | 1.64MB / 1.8MB |
-| 実行ファイルサイズ | 378KB |
+| 起動（初回 / 2 回目以降の中央値） | 51.9ms / 50.9ms |
+| メモリ（Working Set / Private） | 1.68MB / 2.0MB |
+| 実行ファイルサイズ | 418KB |
 
 計測: `powershell -ExecutionPolicy Bypass -File scripts\measure.ps1`。
 Android（API 35 エミュレータ）は 219〜302ms / PSS 43.5MB で、OS 固定費のため
@@ -52,6 +52,20 @@ cargo apk build --lib
 
 `bin` と `cdylib` を併存させているため `--lib` が必要です。release APK は
 `[package.metadata.android.signing.release]` に自分の keystore を設定して作成します。
+
+### 配布物のステージング
+
+ビルド済みバイナリを `dist/` にまとめ、SHA-256 を記録します。
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\package.ps1
+# dist\fcal-<version>-windows-x64.exe
+# dist\fcal-<version>-android-debug.apk
+# dist\SHA256SUMS.txt
+```
+
+`-SkipBuild` でビルドを省略、`-SkipAndroid` で Android を含めずに実行できます。
+Android の成果物は debug 署名です（配布用 keystore を設定した release APK は別途作成）。
 
 ### テスト
 
